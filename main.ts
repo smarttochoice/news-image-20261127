@@ -1,56 +1,62 @@
-// news-image-20261127 entrypoint.
-//
-// The entry is a single PNG, entry.png. This script proves the file is a
-// complete 1024x1024 PNG under 1 MiB, then stages an exact copy where the
-// grader looks for it. It writes nothing else and changes nothing in the
-// repository. Node 22, standard library only.
-import * as fs from "node:fs";
-import * as path from "node:path";
+import { copyFileSync, mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 
 const SOURCE_NAME = "entry.png";
-const MAX_SIZE = 1024 * 1024;
-const SIDE_LIMIT = 1024;
-
-const PNG_MAGIC = Buffer.from("89504e470d0a1a0a", "hex");
+const MAX_BYTES = 1024 * 1024;
+const MAX_SIDE = 1024;
+const PNG_MAGIC = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+const IHDR_CHUNK_BYTES = 25;
+const IEND_CHUNK_BYTES = 12;
 
 function reject(reason: string): never {
-  console.error(`entry.png rejected: ${reason}`);
+  console.error(`rejected: ${SOURCE_NAME} ${reason}`);
   process.exit(1);
 }
 
-function pngSize(buf: Buffer): { width: number; height: number } {
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_MAGIC)) {
-    reject("not a PNG file (bad signature)");
+function readImage(): Buffer {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(SOURCE_NAME);
+  } catch {
+    reject("could not be read from the current directory");
   }
-  const firstChunk = buf.toString("latin1", 12, 16);
-  if (firstChunk !== "IHDR") {
+  if (bytes!.length > MAX_BYTES) {
+    reject(`is ${bytes!.length} bytes, over the ${MAX_BYTES} byte limit`);
+  }
+  if (bytes!.length < PNG_MAGIC.length + IHDR_CHUNK_BYTES + IEND_CHUNK_BYTES) {
+    reject("is too short to be a complete PNG");
+  }
+  for (let i = 0; i < PNG_MAGIC.length; i++) {
+    if (bytes![i] !== PNG_MAGIC[i]) {
+      reject("does not start with the PNG signature");
+    }
+  }
+  const firstLength = bytes!.readUInt32BE(8);
+  const firstType = bytes!.subarray(12, 16).toString("ascii");
+  if (firstLength !== 13 || firstType !== "IHDR") {
     reject("first chunk is not IHDR");
   }
-  return {
-    width: buf.readUInt32BE(16),
-    height: buf.readUInt32BE(20),
-  };
+  const width = bytes!.readUInt32BE(16);
+  const height = bytes!.readUInt32BE(20);
+  if (width < 1 || height < 1 || width > MAX_SIDE || height > MAX_SIDE) {
+    reject(`is ${width}x${height}, outside the ${MAX_SIDE}x${MAX_SIDE} limit`);
+  }
+  const tail = bytes!.subarray(bytes!.length - IEND_CHUNK_BYTES);
+  const tailLength = tail.readUInt32BE(0);
+  const tailType = tail.subarray(4, 8).toString("ascii");
+  if (tailLength !== 0 || tailType !== "IEND") {
+    reject("does not end with a proper IEND trailer chunk");
+  }
+  return bytes!;
 }
 
-const bytes = fs.readFileSync(SOURCE_NAME);
-if (bytes.length > MAX_SIZE) {
-  reject(`file is ${bytes.length} bytes, over the ${MAX_SIZE} byte limit`);
-}
-const { width, height } = pngSize(bytes);
-if (width > SIDE_LIMIT || height > SIDE_LIMIT) {
-  reject(`dimensions are ${width}x${height}, over the ${SIDE_LIMIT}x${SIDE_LIMIT} limit`);
-}
-// A whole PNG ends with a 12-byte IEND chunk (zero length, "IEND" type).
-// A truncated download fails here even when the header looks fine.
-const tail = bytes.subarray(bytes.length - 12);
-if (tail.readUInt32BE(0) !== 0 || tail.toString("latin1", 4, 8) !== "IEND") {
-  reject("file is truncated (no IEND trailer)");
-}
-
-const destDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
-fs.mkdirSync(destDir, { recursive: true });
-const dest = path.join(destDir, SOURCE_NAME);
-fs.copyFileSync(SOURCE_NAME, dest);
+const image = readImage();
+const width = image.readUInt32BE(16);
+const height = image.readUInt32BE(20);
+const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? "/output";
+const destination = join(outDir, SOURCE_NAME);
+mkdirSync(outDir, { recursive: true });
+copyFileSync(SOURCE_NAME, destination);
 console.log(
-  `entry.png ok: ${width}x${height}, ${bytes.length} bytes, staged at ${dest}`,
+  `ok: ${SOURCE_NAME} ${width}x${height}, ${image.length} bytes -> ${destination}`,
 );
